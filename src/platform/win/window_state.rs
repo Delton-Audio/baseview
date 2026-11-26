@@ -135,6 +135,13 @@ impl WindowState {
         Ok(())
     }
 
+    /// Like [`resize`](Self::resize), but the synchronous `WM_SIZE` that `SetWindowPos` sends does not ask the
+    /// host: the same guard `Window::resize` holds (`originate_host_resize`).
+    pub fn resize_without_request(&self, size: Size) -> Result<(), super::PlatformError> {
+        let _guard = self.shared.originate_host_resize();
+        self.resize(size)
+    }
+
     pub fn set_mouse_cursor(&self, mouse_cursor: MouseCursor) -> Result<(), super::PlatformError> {
         *self.cursor_state.borrow_mut() = CursorState::System(mouse_cursor);
         self.apply_cursor();

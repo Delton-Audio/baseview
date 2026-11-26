@@ -55,6 +55,9 @@ pub(crate) struct WindowInner {
     pub(crate) scaling_factor: ScalingFactor,
 
     window_size: Cell<PhysicalSize<u16>>,
+    /// The size a `resize_without_request` asked for and whose `ConfigureNotify` has not arrived yet: that
+    /// notification is not announced to the host.
+    unannounced_size: Cell<Option<PhysicalSize<u16>>>,
     pub(crate) sizing_strategy: SizingStrategy,
     /// The system cursor last set, or `None` before one is, and after a custom cursor was set.
     mouse_cursor: Cell<Option<MouseCursor>>,
@@ -142,6 +145,7 @@ impl WindowInner {
             xcb_window,
             visual_id: visual_info.visual_id,
             window_size: physical_size.into(),
+            unannounced_size: None.into(),
             scaling_factor: ScalingFactor {
                 system: scaling.into(),
                 suggested: options.fallback_scale_factor.into(),
@@ -250,6 +254,30 @@ impl WindowInner {
         // and notify the window handler about it
 
         Ok(())
+    }
+
+    /// Like [`resize`](Self::resize), but the `ConfigureNotify` that follows is not announced to the host
+    /// (`HostCallback::Resized`). `Window::resize` avoids the announcement through `resize_immediately`, which stores
+    /// the size first; a context is called from inside the handler and cannot re-enter it, so the expected size is
+    /// remembered here and the event loop checks it (`take_unannounced_size`).
+    pub fn resize_without_request(&self, size: Size) -> Result<()> {
+        let new_physical_size: PhysicalSize<u16> = size.to_physical(self.scaling_factor.get());
+        if new_physical_size == self.window_size.get() {
+            // No `ConfigureNotify` will follow, so a mark would stay and swallow the next real resize.
+            return self.resize(size);
+        }
+
+        self.unannounced_size.set(Some(new_physical_size));
+        let result = self.resize(size);
+        if result.is_err() {
+            self.unannounced_size.set(None);
+        }
+        result
+    }
+
+    /// Takes the size a `resize_without_request` is waiting for, if any.
+    pub fn take_unannounced_size(&self) -> Option<PhysicalSize<u16>> {
+        self.unannounced_size.take()
     }
 
     pub fn resize_immediately(

@@ -61,12 +61,30 @@ impl WindowContext {
         Ok(())
     }
 
-    /// Resizes this window to the given `size`.
+    /// Resizes this window to the given `size`, and ASKS THE HOST: the
+    /// [`HostCallbacks::request_resize`](crate::host::HostCallbacks) callback is triggered, on every platform, for a
+    /// window created with a host. For a resize the user or the document started, which the host must hear about.
+    ///
+    /// Use [`resize_without_request`](Self::resize_without_request) for a size the host asked for, or one the host
+    /// must not hear (undoing a size change the window was not supposed to make). Note that
+    /// [`Window::resize`](crate::Window::resize) does not ask the host either.
     ///
     /// The given `size` can either be in [physical](dpi::PhysicalSize) or
     /// [logical](dpi::LogicalSize) pixels.
     pub fn resize(&self, size: impl Into<Size>) -> Result<(), Error> {
         self.inner.resize(size.into())?;
+        Ok(())
+    }
+
+    /// Resizes this window to the given `size` without asking the host: the
+    /// [`HostCallbacks::request_resize`](crate::host::HostCallbacks) callback is NOT triggered, as with
+    /// [`Window::resize`](crate::Window::resize). For a size the host asked for, or one the host must not hear
+    /// (undoing a size change the window was not supposed to make). [`resize`](Self::resize) asks the host.
+    ///
+    /// The given `size` can either be in [physical](dpi::PhysicalSize) or
+    /// [logical](dpi::LogicalSize) pixels.
+    pub fn resize_without_request(&self, size: impl Into<Size>) -> Result<(), Error> {
+        self.inner.resize_without_request(size.into())?;
         Ok(())
     }
 

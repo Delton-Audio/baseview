@@ -72,6 +72,19 @@ impl WindowContext {
         Ok(())
     }
 
+    /// Like [`resize`](Self::resize) with `notify_host` false, what `Window::resize` does.
+    pub fn resize_without_request(&self, size: Size) -> Result<()> {
+        let Some(view) = self.view.load() else { return Ok(()) };
+        let Some(view) = view.inner_ref() else { return Ok(()) };
+        if view.inner.state.closed.get() {
+            return Ok(());
+        }
+
+        BaseviewView::resize(view, size, false, false);
+
+        Ok(())
+    }
+
     pub fn set_mouse_cursor(&self, cursor: MouseCursor) -> Result<()> {
         let Some(view) = self.view.load() else { return Ok(()) };
         let Some(view) = view.inner_ref() else { return Ok(()) };

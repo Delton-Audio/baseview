@@ -187,6 +187,8 @@ impl EventLoop {
         }
 
         let Some(new_size) = self.new_size.take() else { return Ok(()) };
+        // A size the window itself asked for with `resize_without_request` is not announced to the host.
+        let unannounced = self.window.take_unannounced_size() == Some(new_size);
         let previous = self.window.store_size(new_size);
 
         if previous == new_size {
@@ -206,7 +208,7 @@ impl EventLoop {
         // Host requests use resize_immediately, which stops the previous == new_size condition
         // So if we're here, it's guaranteed not to be from a host request
 
-        if !comes_from_parent {
+        if !comes_from_parent && !unannounced {
             if let Some(host) = self.main_thread.as_mut() {
                 host.send(HostCallback::Resized {
                     new_size,
