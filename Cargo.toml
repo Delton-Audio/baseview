@@ -81,7 +81,7 @@ objc2 = "0.6.4"
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFUUID", "block2", "objc2"] }
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSEnumerator", "block2", "NSOperation"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSDate", "NSEnumerator", "block2", "NSOperation", "NSRunLoop"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSApplication",
     "NSBitmapImageRep",
@@ -90,19 +90,28 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSDragging",
     "NSEvent",
     "NSGraphics",
+    "NSGraphicsContext",
     "NSImageRep",
+    "NSPanel",
     "NSPasteboard",
     "NSResponder",
     "NSRunningApplication",
+    "NSScreen",
     "NSTrackingArea",
     "NSView",
     "NSWindow",
+    "block2",
     "objc2-core-foundation"
 ] }
 
 [[test]]
 name = "mac_is_open"
 path = "tests/mac_is_open.rs"
+harness = false
+
+[[test]]
+name = "mac_popup"
+path = "tests/mac_popup.rs"
 harness = false
 
 [workspace]

@@ -100,8 +100,8 @@ impl Window {
     /// This does not block. The popup's messages are pumped by whoever pumps this thread's message
     /// queue, which inside a plugin is the host.
     ///
-    /// Currently only implemented on Windows.
-    #[cfg(target_os = "windows")]
+    /// Currently only implemented on Windows and macOS.
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     pub fn create_popup<H: WindowHandler>(
         position: PhysicalPosition<i32>, settings: WindowSettings,
         handler: impl FnOnce(WindowContext) -> Result<H, HandlerError> + Send + 'static,
@@ -134,8 +134,8 @@ impl Window {
     /// Fails if `owner` is not open. `settings.parent` and `settings.wait_for_parent` are ignored.
     /// Dropping the returned [`Window`] closes this popup (and any popup it owns), not its owner.
     ///
-    /// Currently only implemented on Windows.
-    #[cfg(target_os = "windows")]
+    /// Currently only implemented on Windows and macOS.
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     pub fn create_owned_popup<H: WindowHandler>(
         owner: &Window, position: PhysicalPosition<i32>, settings: WindowSettings,
         handler: impl FnOnce(WindowContext) -> Result<H, HandlerError> + Send + 'static,
@@ -163,8 +163,8 @@ impl Window {
     ///
     /// `settings.parent` and `settings.wait_for_parent` are ignored.
     ///
-    /// Currently only implemented on Windows.
-    #[cfg(target_os = "windows")]
+    /// Currently only implemented on Windows and macOS.
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     pub fn create_tooltip<H: WindowHandler>(
         position: PhysicalPosition<i32>, settings: WindowSettings,
         handler: impl FnOnce(WindowContext) -> Result<H, HandlerError> + Send + 'static,

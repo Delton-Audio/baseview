@@ -2,6 +2,7 @@ mod context;
 mod cursor;
 mod error;
 mod keyboard;
+mod popup;
 mod view;
 mod window;
 

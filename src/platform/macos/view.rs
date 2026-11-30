@@ -1,6 +1,7 @@
 #![expect(deprecated, reason = "Allow use of NSFilenamesPboardType for now")]
 
 use super::keyboard::{make_modifiers, KeyboardState};
+use super::popup::{self, PopupState};
 use super::window::WindowSharedState;
 use crate::dpi::{LogicalPosition, LogicalSize, Size};
 use crate::host::Host;
@@ -71,6 +72,8 @@ pub(crate) struct BaseviewView {
     keyboard_state: KeyboardState,
 
     parenting: RefCell<ViewParentingType>,
+    /// Set for popup, owned popup and tooltip panels only.
+    pub(crate) popup: RefCell<Option<PopupState>>,
     pub(crate) lifetime_tied_to_app: Cell<Option<Weak<NSApplication>>>,
 
     host: Host,
@@ -103,6 +106,7 @@ impl BaseviewView {
             window_handler: WindowHandlerContainer::new(),
             notification_center_observer: None.into(),
             parenting: ViewParentingType::Uninitialized.into(),
+            popup: RefCell::new(None),
             host: init.host,
             lifetime_tied_to_app: None.into(),
             cursor_manager: CursorManager::new(),
@@ -169,7 +173,13 @@ impl BaseviewView {
 
         if let ViewParentingType::Windowed { owned_window } = &*parent {
             if let Some(window) = owned_window.load() {
-                window.makeKeyAndOrderFront(None)
+                // Only a root popup may take the keyboard; an owned popup or a tooltip shown
+                // later through `Window::show` must not.
+                let kind = this.popup.try_borrow().ok().and_then(|p| p.as_ref().map(|p| p.kind));
+                match kind {
+                    Some(kind) => popup::show(&window, kind),
+                    None => window.makeKeyAndOrderFront(None),
+                }
             }
         }
     }
@@ -185,7 +195,20 @@ impl BaseviewView {
     }
 
     pub fn close(this: ViewRef<Self>, from_host: bool) {
-        this.state.closed.set(true);
+        // A close can come back around (a popup's window closing makes another window key, which
+        // can dismiss a popup that is already closing), so only the first one runs.
+        if this.state.closed.replace(true) {
+            return;
+        }
+
+        // Popups first: AppKit does not close child windows with their parent. Children close
+        // before this window leaves its parent, and this window closes last.
+        if let Some(window) = this.view.window() {
+            popup::close_children_of(&window);
+        }
+        let popup_state = this.popup.take();
+        popup::detach(this.view, popup_state);
+
         this.view.removeFromSuperview();
         this.notification_center_observer.take();
         this.frame_timer.take();
@@ -692,8 +715,9 @@ fn new_tracking_area(this: &NSView) -> Retained<NSTrackingArea> {
     let options = NSTrackingAreaOptions::MouseEnteredAndExited
         | NSTrackingAreaOptions::MouseMoved
         | NSTrackingAreaOptions::CursorUpdate
-        //| NSTrackingAreaOptions::ActiveInActiveApp
-        | NSTrackingAreaOptions::ActiveInKeyWindow
+        // Not ActiveInKeyWindow: an owned popup is never key, and the editor is not key while a
+        // root popup is, and both still need hover and cursor updates.
+        | NSTrackingAreaOptions::ActiveInActiveApp
         | NSTrackingAreaOptions::InVisibleRect
         | NSTrackingAreaOptions::EnabledDuringMouseDrag;
 

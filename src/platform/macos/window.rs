@@ -1,16 +1,18 @@
-use crate::dpi::{LogicalSize, Size};
+use crate::dpi::{LogicalSize, PhysicalPosition, Size};
+use crate::platform::macos::popup::{self, PopupKind};
 use objc2::rc::{autoreleasepool, Retained, Weak};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSPasteboard, NSPasteboardTypeString, NSView,
     NSWindow,
 };
-use objc2_foundation::{NSSize, NSString};
+use objc2_foundation::{NSPoint, NSSize, NSString};
 use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::platform::macos::view::{BaseviewView, ViewParentingType};
 use crate::platform::ParentWindowHandle;
+use crate::platform::PlatformError;
 use crate::platform::Result;
 use crate::utils::SizingStrategy;
 use crate::wrappers::appkit::{create_window, View};
@@ -79,6 +81,76 @@ impl WindowHandle {
         let (view, state) = BaseviewView::new(init, parenting, final_size, mtm)?;
 
         Ok(Self { mtm, state, view: Weak::from_retained(&view), _window: Some(window) })
+    }
+
+    /// A root popup: takes the keyboard, and closes itself when the user goes elsewhere.
+    pub fn create_popup(init: WindowInitializer, position: PhysicalPosition<i32>) -> Result<Self> {
+        Self::create_popup_window(init, position, PopupKind::Root, None)
+    }
+
+    /// A popup owned by `owner`: never key, closes with its owner.
+    pub fn create_owned_popup(
+        init: WindowInitializer, position: PhysicalPosition<i32>, owner: &WindowHandle,
+    ) -> Result<Self> {
+        if !owner.is_open() {
+            return Err(PlatformError::OwnerClosed);
+        }
+        let owner_window = owner.view.load().and_then(|v| v.window());
+        let Some(owner_window) = owner_window else { return Err(PlatformError::OwnerClosed) };
+
+        Self::create_popup_window(init, position, PopupKind::Owned, Some(owner_window))
+    }
+
+    /// A click-through tooltip: never key.
+    pub fn create_tooltip(
+        init: WindowInitializer, position: PhysicalPosition<i32>,
+    ) -> Result<Self> {
+        Self::create_popup_window(init, position, PopupKind::Tooltip, None)
+    }
+
+    fn create_popup_window(
+        mut init: WindowInitializer, position: PhysicalPosition<i32>, kind: PopupKind,
+        owner_window: Option<Retained<NSWindow>>,
+    ) -> Result<Self> {
+        autoreleasepool(|_| {
+            let Some(mtm) = MainThreadMarker::new() else {
+                panic!("macOS: Windows can only be created on the main thread!")
+            };
+
+            let app = NSApplication::sharedApplication(mtm);
+
+            init.settings.parent = None;
+            init.settings.wait_for_parent = false;
+
+            // The window the user just clicked: a root popup and a tooltip become child windows
+            // of it, so they move and minimise with it. An owned popup's parent is its owner.
+            let parent = owner_window.or_else(|| app.keyWindow());
+
+            let scale = popup::resolve_scale(
+                init.settings.fallback_scale_factor,
+                popup::main_screen_scale(mtm),
+            );
+            // The framework passes physical pixels at its own scale; AppKit works in points.
+            let size = init.settings.size.to_logical::<f64>(scale);
+            let (x, y) = popup::top_left_in_points(
+                f64::from(position.x),
+                f64::from(position.y),
+                scale,
+                popup::primary_screen_height(mtm),
+            );
+
+            let panel = popup::create_panel(kind, NSSize::new(size.width, size.height), mtm);
+            panel.setFrameTopLeftPoint(NSPoint::new(x, y));
+            let window: Retained<NSWindow> = Retained::into_super(panel);
+
+            let parenting =
+                ViewParentingType::Windowed { owned_window: Weak::from_retained(&window) };
+            let (view, state) = BaseviewView::new(init, parenting, size, mtm)?;
+
+            popup::install(&view, &window, kind, parent, mtm);
+
+            Ok(Self { mtm, state, view: Weak::from_retained(&view), _window: Some(window) })
+        })
     }
 
     pub fn run_until_closed(self) -> Result<()> {

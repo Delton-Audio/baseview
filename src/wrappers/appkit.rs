@@ -15,7 +15,7 @@ pub use window::*;
 
 use raw_window_handle::{HandleError, RawWindowHandle, WindowHandle};
 
-fn new_class_name(prefix: &str) -> CString {
+pub(crate) fn new_class_name(prefix: &str) -> CString {
     // PANIC: CFUUIDCreate is not documented to return NULL.
     let Some(uuid) = CFUUID::new(None) else { unreachable!() };
     // PANIC: CFUUIDCreateString is not documented to return NULL.

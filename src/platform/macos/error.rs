@@ -5,6 +5,7 @@ use std::fmt::Display;
 pub enum PlatformError {
     Handler(HandlerError),
     CustomCursorFailed,
+    OwnerClosed,
     #[cfg(feature = "opengl")]
     GlError(super::gl::GlError),
 }
@@ -18,6 +19,7 @@ impl Display for PlatformError {
             PlatformError::CustomCursorFailed => {
                 fmt.write_str("Failed to create the custom cursor.")
             }
+            PlatformError::OwnerClosed => fmt.write_str("The popup's owner window is not open."),
         }
     }
 }
