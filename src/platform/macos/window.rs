@@ -98,7 +98,9 @@ impl WindowHandle {
     }
 
     pub fn is_open(&self) -> bool {
-        self.state.closed.get()
+        // `closed` is set by every way a window ends (close, request_close, drop), so the
+        // window is open exactly while it is unset.
+        !self.state.closed.get()
     }
 
     pub fn is_resizable(&self) -> bool {

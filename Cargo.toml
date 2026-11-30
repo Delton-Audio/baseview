@@ -100,6 +100,11 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "objc2-core-foundation"
 ] }
 
+[[test]]
+name = "mac_is_open"
+path = "tests/mac_is_open.rs"
+harness = false
+
 [workspace]
 members = ["examples/cursors", "examples/open_parented", "examples/open_window", "examples/plugin_clack", "examples/render_femtovg", "examples/render_wgpu", "examples/plugin_clack_femtovg"]
 
