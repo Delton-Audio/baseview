@@ -6,8 +6,11 @@
 //! `win_tooltip`, `win_popup_closes_on_focus_loss`) are the behaviour spec.
 //!
 //! This test has its own `main` (`harness = false`): AppKit needs the process main thread, and
-//! libtest runs tests on other threads. Unlike a plugin it sets its own activation policy and
-//! activates itself, because it IS the application. It does nothing off macOS.
+//! libtest runs tests on other threads. It must never take the keyboard focus or come to the
+//! front (people type in other apps while it runs): the app is `Accessory` and is never
+//! activated, and every window is small and sits in the bottom-left corner of the main screen.
+//! Key state is AppKit's per-app key window, which `makeKeyAndOrderFront:` sets even while the
+//! app is inactive. It does nothing off macOS.
 //!
 //! The pure coordinate tests live in the library (`cargo test --lib`), next to the function.
 
@@ -45,11 +48,12 @@ mod macos {
     use objc2::rc::Retained;
     use objc2::MainThreadMarker;
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventMask, NSEventModifierFlags,
-        NSEventType, NSPopUpMenuWindowLevel, NSScreen, NSTrackingAreaOptions, NSView, NSWindow,
+        NSApplication, NSApplicationActivationPolicy, NSApplicationDidResignActiveNotification,
+        NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSPopUpMenuWindowLevel, NSScreen,
+        NSTrackingAreaOptions, NSView, NSWindow,
     };
     use objc2_core_foundation::{kCFRunLoopDefaultMode, CFRunLoop};
-    use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint};
+    use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSNotificationCenter, NSPoint};
     use raw_window_handle::HasWindowHandle;
 
     /// Counts the events a test cares about.
@@ -192,17 +196,25 @@ mod macos {
         let view = Arc::new(AtomicUsize::new(0));
         let counts = Rc::new(Counts::default());
         let settings =
-            WindowSettings::new().with_title(title).with_size(LogicalSize::new(200.0, 150.0));
+            WindowSettings::new().with_title(title).with_size(LogicalSize::new(100.0, 100.0));
         let window = Window::create(settings, capture(&view, &counts)).expect("window");
         window.show().expect("show");
         opened(window, &view, counts)
+    }
+
+    /// Every popup sits at the bottom-left corner of the main screen: the x shrunk so windows
+    /// stay in the corner, the y so the bottom edge is the screen's bottom.
+    fn corner(at: (i32, i32), height: f64) -> PhysicalPosition<i32> {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        let top = NSScreen::screens(mtm).firstObject().expect("a screen").frame().size.height;
+        PhysicalPosition::new(at.0.div_euclid(4), top as i32 - height as i32)
     }
 
     fn open_root(at: (i32, i32), size: (f64, f64)) -> Opened {
         let view = Arc::new(AtomicUsize::new(0));
         let counts = Rc::new(Counts::default());
         let window = Window::create_popup(
-            PhysicalPosition::new(at.0, at.1),
+            corner(at, size.1),
             popup_settings(size.0, size.1),
             capture(&view, &counts),
         )
@@ -215,7 +227,7 @@ mod macos {
         let counts = Rc::new(Counts::default());
         let window = Window::create_owned_popup(
             &owner.window,
-            PhysicalPosition::new(at.0, at.1),
+            corner(at, 80.0),
             popup_settings(120.0, 80.0),
             capture(&view, &counts),
         )
@@ -227,7 +239,7 @@ mod macos {
         let view = Arc::new(AtomicUsize::new(0));
         let counts = Rc::new(Counts::default());
         let window = Window::create_tooltip(
-            PhysicalPosition::new(at.0, at.1),
+            corner(at, 30.0),
             popup_settings(80.0, 30.0),
             capture(&view, &counts),
         )
@@ -259,21 +271,20 @@ mod macos {
     pub fn main() {
         let mtm = MainThreadMarker::new().expect("the test must run on the main thread");
         let app = NSApplication::sharedApplication(mtm);
-        // A test process is the application; a plugin never does either of these.
-        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        // Accessory: no Dock icon, never activated. Nothing here activates the app.
+        app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
         app.finishLaunching();
-        #[allow(deprecated, reason = "the old call still works on older systems")]
-        app.activateIgnoringOtherApps(true);
-        app.activate();
 
         let mut c = Checks { passed: 0, failed: 0 };
 
         let host = open_plain("host");
         let other = open_plain("other");
+        host.ns().setFrameOrigin(NSPoint::new(0.0, 0.0));
+        other.ns().setFrameOrigin(NSPoint::new(0.0, 0.0));
         let active = pump_until(Duration::from_secs(3), || other.is_key());
-        c.check("setup: the test app can make its own window key", active);
+        c.check("setup: a window can be the (inactive) app's key window", active);
         if !active {
-            println!("the app could not become active; the checks below cannot run");
+            println!("a window did not become key; the checks below cannot run");
             println!("test result: FAILED. {} passed; {} failed", c.passed, c.failed + 1);
             exit(1);
         }
@@ -294,8 +305,9 @@ mod macos {
         let frame = root.ns().frame();
         c.check(
             "1d root popup top-left is the flipped point at scale 1",
-            frame.origin.x == 300.0
-                && frame.origin.y + frame.size.height == primary - 200.0
+            frame.origin.x == 75.0
+                && frame.origin.y == 0.0
+                && frame.origin.y + frame.size.height == primary - (primary - 60.0)
                 && frame.size.width == 100.0
                 && frame.size.height == 60.0,
         );
@@ -320,6 +332,24 @@ mod macos {
         drop(owned);
         drop(root);
 
+        // 2c. The app deactivating closes the root. The notification is posted by hand: the test
+        //     must never really deactivate (or activate) anything.
+        host.ns().makeKeyAndOrderFront(None);
+        pump_until(Duration::from_secs(2), || host.is_key());
+        let root = open_root((300, 200), (100.0, 60.0));
+        pump_until(Duration::from_secs(2), || root.is_key());
+        let owned = open_owned(&root, (420, 220));
+        // SAFETY: a read-only constant, and the application object as the poster.
+        unsafe {
+            NSNotificationCenter::defaultCenter()
+                .postNotificationName_object(NSApplicationDidResignActiveNotification, Some(&app));
+        }
+        c.check(
+            "2c an app-resign-active notification closes the root and its chain",
+            !root.window.is_open() && !owned.window.is_open(),
+        );
+        drop((owned, root));
+
         // 3. A mouse-down on another window closes the root through the local monitor, and the
         //    event still reaches that window. The click is sent with sendEvent, which does NOT
         //    change the key window, so only the monitor can have closed it.
@@ -330,7 +360,7 @@ mod macos {
         let before = other.counts.pressed.get();
         // The middle of the content: an edge of a titled window starts AppKit's drag/resize
         // tracking loop, which waits for a mouse-up that never comes.
-        send_mouse(&app, &other.ns(), NSEventType::LeftMouseDown, (100.0, 75.0));
+        send_mouse(&app, &other.ns(), NSEventType::LeftMouseDown, (50.0, 50.0));
         c.check("3a a click on another window closes the root", !root.window.is_open());
         c.check("3b ... and that window still gets the click", other.counts.pressed.get() > before);
         drop(root);
@@ -472,6 +502,10 @@ mod macos {
             !second.window.is_open() && root.window.is_open(),
         );
         drop((second, root));
+
+        // Every test window is closed before the process ends.
+        drop((host, other));
+        pump(0.05);
 
         println!();
         if c.failed == 0 {
