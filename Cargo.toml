@@ -110,6 +110,11 @@ path = "tests/mac_is_open.rs"
 harness = false
 
 [[test]]
+name = "mac_frame_rate"
+path = "tests/mac_frame_rate.rs"
+harness = false
+
+[[test]]
 name = "mac_popup"
 path = "tests/mac_popup.rs"
 harness = false

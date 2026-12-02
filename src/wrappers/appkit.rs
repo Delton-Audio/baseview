@@ -1,8 +1,10 @@
+mod display_link;
 mod notification_center;
 mod timer;
 mod view;
 mod window;
 
+pub use display_link::DisplayLinkHandle;
 pub use notification_center::*;
 use objc2::rc::Retained;
 use objc2_app_kit::NSView;

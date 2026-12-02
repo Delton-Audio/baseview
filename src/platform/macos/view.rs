@@ -21,8 +21,8 @@ use objc2::rc::Weak;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{msg_send, AllocAnyThread, ClassType, MainThreadMarker};
 use objc2_app_kit::{
-    NSApplication, NSDragOperation, NSDraggingInfo, NSEvent, NSFilenamesPboardType, NSTrackingArea,
-    NSTrackingAreaOptions, NSView, NSWindow,
+    NSApplication, NSDragOperation, NSDraggingInfo, NSEvent, NSFilenamesPboardType, NSScreen,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow,
 };
 use objc2_foundation::{NSArray, NSNotification, NSPoint, NSPointInRect, NSRect, NSSize, NSString};
 use std::cell::{Cell, RefCell};
@@ -61,12 +61,22 @@ impl ViewParentingType {
     }
 }
 
+/// What drives `on_frame`: the view's display link (macOS 14 and later, every refresh of the
+/// screen the view is on), or before that a timer at the screen's refresh rate. Upstream used a
+/// fixed 15 ms timer (66 Hz on every screen) in the default run-loop mode only.
+enum FrameSource {
+    Link(DisplayLinkHandle),
+    Timer(#[expect(dead_code, reason = "held for its Drop, which stops the timer")] TimerHandle),
+}
+
 pub(crate) struct BaseviewView {
     pub(crate) state: Rc<WindowSharedState>,
     pub(crate) mtm: MainThreadMarker,
     window_handler: WindowHandlerContainer,
 
-    frame_timer: Cell<Option<TimerHandle>>,
+    frame_source: RefCell<Option<FrameSource>>,
+    /// The handler's cap (`WindowContext::set_frame_rate_cap`), `None` for the screen's rate.
+    frame_rate_cap: Cell<Option<f64>>,
     notification_center_observer: Cell<Option<NotificationCenterObserver>>,
 
     keyboard_state: KeyboardState,
@@ -102,7 +112,8 @@ impl BaseviewView {
             state: Rc::clone(&state),
 
             keyboard_state: KeyboardState::new(),
-            frame_timer: None.into(),
+            frame_source: RefCell::new(None),
+            frame_rate_cap: Cell::new(None),
             window_handler: WindowHandlerContainer::new(),
             notification_center_observer: None.into(),
             parenting: ViewParentingType::Uninitialized.into(),
@@ -143,14 +154,7 @@ impl BaseviewView {
             let ns_filenames_pboard_type = unsafe { NSFilenamesPboardType };
             view.view.registerForDraggedTypes(&NSArray::from_slice(&[ns_filenames_pboard_type]));
 
-            let timer_view = Weak::new(view.view);
-            view.frame_timer.set(TimerHandle::new(0.015, move || {
-                if let Some(view) = timer_view.load() {
-                    if let Some(view) = view.inner_ref() {
-                        Self::trigger_frame(view);
-                    }
-                }
-            }));
+            Self::start_frames(view);
 
             let notifier_view = Weak::new(view.view);
             let observer = NotificationCenterObserver::register_window_key_change(move |n| {
@@ -211,7 +215,7 @@ impl BaseviewView {
 
         this.view.removeFromSuperview();
         this.notification_center_observer.take();
-        this.frame_timer.take();
+        this.frame_source.take();
         this.window_handler.destroy();
 
         let parenting = this.parenting.replace(ViewParentingType::Uninitialized);
@@ -269,6 +273,56 @@ impl BaseviewView {
     /// Trigger the event immediately and return the event status.
     fn trigger_event(this: ViewRef<Self>, event: Event) -> EventStatus {
         this.window_handler.use_handler(|h| h.on_event(event)).unwrap_or(EventStatus::Ignored)
+    }
+
+    /// Starts the frame source: the display link when the OS has one, else the timer.
+    fn start_frames(this: ViewRef<Self>) {
+        let tick = || {
+            let frame_view = Weak::new(this.view);
+            move || {
+                if let Some(view) = frame_view.load() {
+                    if let Some(view) = view.inner_ref() {
+                        Self::trigger_frame(view);
+                    }
+                }
+            }
+        };
+        let source = match DisplayLinkHandle::new(this.view, tick()) {
+            Some(link) => {
+                link.set_frame_rate_cap(this.frame_rate_cap.get());
+                Some(FrameSource::Link(link))
+            }
+            None => {
+                let hz = Self::display_refresh_rate(this).unwrap_or(60.0).max(1.0);
+                TimerHandle::new(1.0 / hz, tick()).map(FrameSource::Timer)
+            }
+        };
+        this.frame_source.replace(source);
+    }
+
+    /// The refresh rate of the screen the view is on (the main screen while it is in no window).
+    pub(crate) fn display_refresh_rate(this: ViewRef<Self>) -> Option<f64> {
+        let screen = this
+            .view
+            .window()
+            .and_then(|window| window.screen())
+            .or_else(|| NSScreen::mainScreen(this.mtm))?;
+        let hz = screen.maximumFramesPerSecond();
+        (hz > 0).then_some(hz as f64)
+    }
+
+    /// Caps the frame rate (`None`: the screen's rate). The display link takes it as its preferred
+    /// rate. The pre-macOS 14 timer keeps the screen's rate: replacing it from inside its own tick
+    /// (where a handler sets the cap) is not safe, and a handler that caps skips ticks anyway.
+    pub(crate) fn set_frame_rate_cap(this: ViewRef<Self>, cap: Option<f64>) {
+        if this.frame_rate_cap.replace(cap) == cap {
+            return;
+        }
+        if let Ok(source) = this.frame_source.try_borrow() {
+            if let Some(FrameSource::Link(link)) = &*source {
+                link.set_frame_rate_cap(cap);
+            }
+        }
     }
 
     fn trigger_frame(this: ViewRef<Self>) {

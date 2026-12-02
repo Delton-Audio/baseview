@@ -107,6 +107,20 @@ impl WindowContext {
         Ok(())
     }
 
+    /// The refresh rate of the screen the window is on, in Hz.
+    pub fn display_refresh_rate(&self) -> Option<f64> {
+        let view = self.view.load()?;
+        let view = view.inner_ref()?;
+        BaseviewView::display_refresh_rate(view)
+    }
+
+    /// Caps the frame rate; `None` follows the screen.
+    pub fn set_frame_rate_cap(&self, cap: Option<f64>) {
+        let Some(view) = self.view.load() else { return };
+        let Some(view) = view.inner_ref() else { return };
+        BaseviewView::set_frame_rate_cap(view, cap);
+    }
+
     pub fn size(&self) -> WindowSize {
         WindowSize::from_logical(self.state.size.get(), self.state.scale_factor.get())
     }

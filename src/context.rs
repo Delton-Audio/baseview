@@ -105,6 +105,30 @@ impl WindowContext {
         self.inner.request_frame();
     }
 
+    /// The refresh rate, in Hz, of the screen the window is on, when the platform reports it.
+    ///
+    /// macOS only for now (`NSScreen.maximumFramesPerSecond` of the window's screen); `None`
+    /// elsewhere.
+    pub fn display_refresh_rate(&self) -> Option<f64> {
+        #[cfg(target_os = "macos")]
+        return self.inner.display_refresh_rate();
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+
+    /// Caps how often `on_frame` runs: `Some(hz)`, or `None` for the screen's refresh rate (the
+    /// default).
+    ///
+    /// On macOS 14 and later the window's display link takes it as its preferred rate, and AppKit
+    /// picks the nearest rate the screen supports; a handler that needs an exact cap still skips
+    /// ticks itself. Elsewhere, and on earlier macOS, the cadence does not change.
+    pub fn set_frame_rate_cap(&self, cap: Option<f64>) {
+        #[cfg(target_os = "macos")]
+        self.inner.set_frame_rate_cap(cap);
+        #[cfg(not(target_os = "macos"))]
+        let _ = cap;
+    }
+
     /// Returns the current scale factor of this window.
     pub fn scale_factor(&self) -> f64 {
         self.inner.scale_factor()
