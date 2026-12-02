@@ -1,7 +1,8 @@
 //! macOS frames follow the screen (fps-3): `on_frame` runs at the refresh rate of the window's
 //! screen (upstream: a fixed 15 ms timer, 66 Hz on every screen), a cap lowers it, and frames keep
 //! coming while the run loop is in AppKit's event-tracking mode (a mouse drag, where upstream's
-//! default-mode timer stopped).
+//! default-mode timer stopped). AppKit pauses the display link while a window is hidden, and a
+//! slow keep-alive keeps `on_frame` running there, so a hidden editor still does its non-visual work.
 //!
 //! Own `main` (`harness = false`): AppKit needs the process main thread. A display link fires only
 //! for a visible window, so the test shows a small window in the bottom-left corner for about five
@@ -147,6 +148,12 @@ mod macos {
             (free - refresh).abs() <= refresh * 0.1,
         );
 
+        // The keep-alive adds no frame while the link runs (it would be about 10 per second more).
+        c.check(
+            "no keep-alive frames while the display link runs (at most 3% above the screen's rate)",
+            free <= refresh * 1.03,
+        );
+
         let in_drag = rate(&shared, tracking, 0.75);
         println!("frames {in_drag:.1} per second in the event-tracking mode");
         c.check(
@@ -169,6 +176,22 @@ mod macos {
         c.check(
             "removing the cap returns to the screen's rate (within 10%)",
             (uncapped - refresh).abs() <= refresh * 0.1,
+        );
+
+        // Hidden: the display link stops; the keep-alive ticks about ten times a second.
+        window.hide().expect("hide");
+        let hidden = rate(&shared, default, 1.5);
+        println!("hidden, frames {hidden:.1} per second");
+        c.check(
+            "a hidden window keeps a slow frame (5 to 15 per second)",
+            (5.0..=15.0).contains(&hidden),
+        );
+        window.show().expect("show");
+        let shown = rate(&shared, default, 1.0);
+        println!("shown again, frames {shown:.1} per second");
+        c.check(
+            "shown again, frames return to the screen's rate (within 10%)",
+            (shown - refresh).abs() <= refresh * 0.1,
         );
 
         window.close();

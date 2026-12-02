@@ -27,6 +27,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSNotification, NSPoint, NSPointInRect, NSRect, NSSize, NSString};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 pub enum ViewParentingType {
     Parented { parent_view: Weak<NSView> },
@@ -64,10 +65,26 @@ impl ViewParentingType {
 /// What drives `on_frame`: the view's display link (macOS 14 and later, every refresh of the
 /// screen the view is on), or before that a timer at the screen's refresh rate. Upstream used a
 /// fixed 15 ms timer (66 Hz on every screen) in the default run-loop mode only.
+///
+/// AppKit pauses a display link while its view is not visible (a hidden, minimised, occluded or
+/// never-shown window). A handler's `on_frame` also does work that is not drawing (it applies state
+/// changes and tells the host about them), so beside the link a slow keep-alive timer ticks
+/// `on_frame` whenever the link has been quiet for [`KEEP_ALIVE_QUIET`].
 enum FrameSource {
-    Link(DisplayLinkHandle),
+    Link {
+        link: DisplayLinkHandle,
+        #[expect(dead_code, reason = "held for its Drop, which stops the timer")]
+        keep_alive: Option<TimerHandle>,
+    },
     Timer(#[expect(dead_code, reason = "held for its Drop, which stops the timer")] TimerHandle),
 }
+
+/// How often the keep-alive looks whether the display link is quiet (10 frames a second while the
+/// view is not visible).
+const KEEP_ALIVE_INTERVAL_S: f64 = 0.1;
+/// How long the display link must be quiet before the keep-alive ticks: longer than the slowest
+/// link (a cap of 10 Hz ticks every 100 ms), so a visible view never gets a second tick.
+const KEEP_ALIVE_QUIET: Duration = Duration::from_millis(250);
 
 pub(crate) struct BaseviewView {
     pub(crate) state: Rc<WindowSharedState>,
@@ -287,10 +304,26 @@ impl BaseviewView {
                 }
             }
         };
-        let source = match DisplayLinkHandle::new(this.view, tick()) {
+        // When the link last ticked, shared by the link's closure and the keep-alive's.
+        let last_link = Rc::new(Cell::new(Instant::now()));
+        let link_tick = {
+            let tick = tick();
+            let last_link = Rc::clone(&last_link);
+            move || {
+                last_link.set(Instant::now());
+                tick();
+            }
+        };
+        let source = match DisplayLinkHandle::new(this.view, link_tick) {
             Some(link) => {
                 link.set_frame_rate_cap(this.frame_rate_cap.get());
-                Some(FrameSource::Link(link))
+                let tick = tick();
+                let keep_alive = TimerHandle::new(KEEP_ALIVE_INTERVAL_S, move || {
+                    if last_link.get().elapsed() >= KEEP_ALIVE_QUIET {
+                        tick();
+                    }
+                });
+                Some(FrameSource::Link { link, keep_alive })
             }
             None => {
                 let hz = Self::display_refresh_rate(this).unwrap_or(60.0).max(1.0);
@@ -319,7 +352,7 @@ impl BaseviewView {
             return;
         }
         if let Ok(source) = this.frame_source.try_borrow() {
-            if let Some(FrameSource::Link(link)) = &*source {
+            if let Some(FrameSource::Link { link, .. }) = &*source {
                 link.set_frame_rate_cap(cap);
             }
         }
